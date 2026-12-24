@@ -8,8 +8,10 @@
   var INITIALS = { Pisi: 'Pi', Pato: 'Pa', Damo: 'Da', Patkopalsa: 'PP', Kipi: 'Ki', Maxx: 'Mx', Eik: 'Ei', Matopago: 'Mp', Matoush: 'Ms', Sajmer: 'Sa' };
   var ADMINS = ['Damo', 'Matopago'];
   function isAdmin() { return ADMINS.indexOf(state.user) >= 0; }
-  var COOLDOWN_MS = 24 * 60 * 60 * 1000;
-  var COOLDOWN_MSG = 'Hlas môžeš zmeniť len raz za 24 hodín.';
+  // Hlas sa dá opraviť do minúty, potom až po 2 hodinách (to isté stráži databáza)
+  var GRACE_MS = 60 * 1000;
+  var COOLDOWN_MS = 2 * 60 * 60 * 1000;
+  var COOLDOWN_MSG = 'Minúta na opravu už prešla. Hlas zmeníš až 2 hodiny po hlasovaní.';
   var LS_USER = 'dibacs-user';
   var CFG = window.APP_CONFIG || {};
   var MEDALS = ['#f5c542', '#c7ced8', '#cd7f32'];
@@ -120,9 +122,30 @@
     for (var i = 0; i < TIERS.length; i++) if (r >= TIERS[i].min) return TIERS[i];
     return TIERS[TIERS.length - 1];
   }
-  function cooldownLeft(v) {
-    if (!v || !v.updated_at) return 0;
-    return Math.max(0, Date.parse(v.updated_at) + COOLDOWN_MS - Date.now());
+  // Hodiny v telefóne môžu ísť zle, preto sa čas berie podľa servera
+  var clockSkew = 0;
+  function syncClock() {
+    var t0 = Date.now();
+    fetch('config.js', { method: 'HEAD', cache: 'no-store' }).then(function (r) {
+      var t = Date.parse(r.headers.get('date')), t1 = Date.now();
+      if (t && t1 - t0 < 5000) clockSkew = t + 500 - (t0 + t1) / 2;
+    }).catch(function () { /* zostanú hodiny zariadenia */ });
+  }
+  function voteAge(v) { return Math.max(0, Date.now() + clockSkew - Date.parse(v.updated_at)); }
+  function graceLeft(v) { return v ? Math.max(0, GRACE_MS - voteAge(v)) : 0; }
+  function cooldownLeft(v) { return !v || graceLeft(v) > 0 ? 0 : Math.max(0, COOLDOWN_MS - voteAge(v)); }
+  // Odpočet minúty na opravu; keď dobehne, hlas sa zamkne
+  function graceTimer(v) { return h('b', { class: 'grace', 'data-at': v.updated_at }, Math.ceil(graceLeft(v) / 1000) + ' s'); }
+  function tickGrace() {
+    var els = document.querySelectorAll('.grace'), ended = false;
+    els.forEach(function (el) {
+      var left = graceLeft({ updated_at: el.dataset.at });
+      if (left > 0) el.textContent = Math.ceil(left / 1000) + ' s'; else ended = true;
+    });
+    if (!ended || state.busy) return;
+    var s = state.pending && stats.get(state.pending.id);
+    if (s && cooldownLeft(s.mine) > 0) state.pending = null;
+    render();
   }
   function fmtLeft(ms) {
     var total = Math.ceil(ms / 60000), hh = Math.floor(total / 60), mm = total % 60;
@@ -438,11 +461,11 @@
         h('span', { class: 'q' }, (mine ? 'Zmeniť hlas na ' : 'Dať ') + pend + '/10?'),
         h('button', { type: 'button', class: 'btn btn-sm btn-ghost', onclick: function () { state.pending = null; render(); } }, 'Zrušiť'),
         h('button', { type: 'button', class: 'btn btn-sm btn-primary', disabled: state.busy, onclick: function () { submitVote(a.id, pend); } }, 'Potvrdiť'),
-        h('span', { class: 'hint' }, 'Potom ho 24 hodín nezmeníš.')
+        h('span', { class: 'hint' }, graceLeft(mine) > 0 ? ['Na zmenu máš ešte ', graceTimer(mine), '.'] : 'Do minúty ho ešte opravíš, potom až po 2 hodinách.')
       ));
     } else if (mine) {
       var note = h('div', { class: 'vote-note' }, 'Tvoj hlas: ', h('b', {}, mine.score + '/10'), ' · ');
-      note.append(left > 0 ? 'zmeniť môžeš o ' + fmtLeft(left) : 'môžeš ho zmeniť');
+      append(note, graceLeft(mine) > 0 ? ['zmeniť môžeš ešte ', graceTimer(mine)] : left > 0 ? 'zmeniť môžeš o ' + fmtLeft(left) : 'môžeš ho zmeniť');
       wrap.append(note);
     }
     return wrap;
@@ -1103,10 +1126,12 @@
     render();
     refresh();
     api.subscribe(debounce(refresh, 250));
-    document.addEventListener('visibilitychange', function () { if (!document.hidden) refresh(); });
+    document.addEventListener('visibilitychange', function () { if (!document.hidden) { syncClock(); refresh(); } });
     window.addEventListener('online', refresh);
     window.addEventListener('pageshow', function (e) { if (e.persisted) refresh(); });
     setInterval(function () { if (!document.hidden && !state.pending) render(); }, 60000);
+    syncClock();
+    setInterval(tickGrace, 1000);
     if (!state.user) openNamePicker();
   }
 
