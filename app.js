@@ -5,7 +5,8 @@
   // Nastavenia
   // ---------------------------------------------------------------------------
   var NAMES = ['Pisi', 'Pato', 'Damo', 'Patkopalsa', 'Kipi', 'Maxx', 'Eik', 'Matopago', 'Matoush', 'Sajmer'];
-  var ADMIN = 'Damo';
+  var ADMINS = ['Damo', 'Matopago'];
+  function isAdmin() { return ADMINS.indexOf(state.user) >= 0; }
   var COOLDOWN_MS = 24 * 60 * 60 * 1000;
   var COOLDOWN_MSG = 'Hlas môžeš zmeniť len raz za 24 hodín.';
   var LS_USER = 'dibacs-user';
@@ -410,7 +411,7 @@
       chip.setAttribute('aria-label', 'Prihlásený: ' + state.user + '. Zmeniť meno');
       chip.append(h('span', { class: 'avatar', 'aria-hidden': 'true' }, state.user.slice(0, 2).toUpperCase()),
         h('span', { class: 'uname' }, state.user),
-        state.user === ADMIN ? h('span', { class: 'admin-tag' }, 'admin') : null);
+        isAdmin() ? h('span', { class: 'admin-tag' }, 'admin') : null);
     } else {
       chip.className = 'user-chip empty';
       chip.setAttribute('aria-label', 'Vybrať meno');
@@ -757,7 +758,7 @@
     if (safeUrl(a.photo_url)) left.append(h('button', { class: 'btn btn-sm', type: 'button', onclick: function () { requireUser(function () { openPhotoDialog(a.id); }); } }, 'Zmeniť fotku'));
     else left.append(h('button', { class: 'btn btn-sm btn-primary', type: 'button', onclick: function () { requireUser(function () { openPhotoDialog(a.id); }); } }, 'Doplniť fotku'));
     actions.append(left);
-    if (state.user === ADMIN) {
+    if (isAdmin()) {
       actions.append(h('button', {
         class: 'btn btn-sm btn-danger', type: 'button',
         onclick: function () {
