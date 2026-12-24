@@ -86,10 +86,7 @@
   }
   function norm(s) { return String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase(); }
   function safeUrl(u) {
-    if (typeof u !== 'string') return null;
-    if (/^https:\/\//i.test(u)) return u;
-    if (/^data:image\/(jpeg|png|webp|gif);base64,/i.test(u)) return u; // len demo režim
-    return null;
+    return typeof u === 'string' && /^https:\/\//i.test(u) ? u : null;
   }
   function fmtAvg(avg) { return avg === null ? '–' : avg.toFixed(1).replace('.', ','); }
   function plVotes(n) { return n === 1 ? '1 hlas' : (n >= 2 && n <= 4 ? n + ' hlasy' : n + ' hlasov'); }
@@ -105,6 +102,13 @@
   function fmtLeft(ms) {
     var total = Math.ceil(ms / 60000), hh = Math.floor(total / 60), mm = total % 60;
     return hh > 0 ? hh + ' h ' + mm + ' min' : mm + ' min';
+  }
+  // Zaseknutá požiadavka (slabý signál, uspatý mobil) nesmie zablokovať ďalšie
+  function withTimeout(p, ms) {
+    return new Promise(function (res, rej) {
+      var t = setTimeout(function () { rej(new UserError('Spojenie je pomalé alebo vypadlo. Skús to znova.')); }, ms);
+      p.then(function (v) { clearTimeout(t); res(v); }, function (e) { clearTimeout(t); rej(e); });
+    });
   }
   function errMsg(e) {
     if (e instanceof UserError) return e.message;
@@ -177,14 +181,9 @@
       }
     };
   }
-  function blobToDataURL(blob) {
-    return new Promise(function (res, rej) {
-      var r = new FileReader(); r.onload = function () { res(r.result); }; r.onerror = rej; r.readAsDataURL(blob);
-    });
-  }
 
   // ---------------------------------------------------------------------------
-  // Dáta: Supabase (ostré) alebo localStorage (demo)
+  // Dáta: Supabase
   // ---------------------------------------------------------------------------
   function supabaseBackend() {
     if (!window.supabase || !window.supabase.createClient) throw new UserError('Nepodarilo sa načítať knižnicu Supabase. Obnov stránku.');
@@ -194,7 +193,6 @@
     var bucket = CFG.BUCKET || 'photos';
     function chk(r) { if (r.error) throw r.error; return r.data; }
     return {
-      mode: 'live',
       load: function () {
         return Promise.all([
           sb.from('actions').select('id,title,date_label,photo_url,photo_by,added_by,created_at').order('created_at', { ascending: false }),
@@ -228,118 +226,16 @@
           });
       },
       subscribe: function (fn) {
-        sb.channel('dibacs-live')
-          .on('postgres_changes', { event: '*', schema: 'public', table: 'actions' }, fn)
-          .on('postgres_changes', { event: '*', schema: 'public', table: 'votes' }, fn)
-          .on('postgres_changes', { event: '*', schema: 'public', table: 'profiles' }, fn)
-          .on('postgres_changes', { event: '*', schema: 'public', table: 'attendees' }, fn)
-          .subscribe();
         setInterval(function () { if (!document.hidden) fn(); }, 30000); // poistka, keby realtime vypadol
+        try {
+          sb.channel('dibacs-live')
+            .on('postgres_changes', { event: '*', schema: 'public', table: 'actions' }, fn)
+            .on('postgres_changes', { event: '*', schema: 'public', table: 'votes' }, fn)
+            .on('postgres_changes', { event: '*', schema: 'public', table: 'profiles' }, fn)
+            .on('postgres_changes', { event: '*', schema: 'public', table: 'attendees' }, fn)
+            .subscribe(function (status) { if (status === 'SUBSCRIBED') fn(); }); // aj po obnovení spojenia dotiahni, čo medzitým ušlo
+        } catch (e) { console.error(e); }
       }
-    };
-  }
-
-  function localBackend() {
-    var KEY = 'dibacs-demo-v2';
-    var listeners = [];
-    function ago(days) { return new Date(Date.now() - days * 86400000).toISOString(); }
-    function face(emoji, color) {
-      var c = document.createElement('canvas'); c.width = c.height = 128;
-      var x = c.getContext('2d');
-      x.fillStyle = color; x.fillRect(0, 0, 128, 128);
-      x.font = '84px "Segoe UI Emoji", "Apple Color Emoji", "Noto Color Emoji", sans-serif';
-      x.textAlign = 'center'; x.textBaseline = 'middle'; x.fillText(emoji, 64, 70);
-      return c.toDataURL('image/png');
-    }
-    function seed() {
-      var a1 = uid(), a2 = uid(), a3 = uid();
-      return {
-        profiles: [
-          ['Pisi', '🐸', '#2f6b4f'], ['Pato', '🦆', '#3a5f8a'], ['Damo', '🐮', '#8a5a3a'], ['Kipi', '🐔', '#a5762b'],
-          ['Maxx', '🦊', '#4a3f7a'], ['Matopago', '🐻', '#2f6f7a'], ['Sajmer', '🐼', '#7a3f5c']
-        ].map(function (p) { return { name: p[0], avatar_url: face(p[1], p[2]) }; }),
-        attendees: [
-          [a1, 'Pisi'], [a1, 'Damo'], [a1, 'Pato'], [a1, 'Kipi'], [a1, 'Maxx'], [a1, 'Matopago'], [a1, 'Eik'],
-          [a2, 'Pato'], [a2, 'Eik'], [a2, 'Sajmer']
-        ].map(function (x) { return { action_id: x[0], person: x[1] }; }),
-        actions: [
-          { id: a1, title: 'Silvester na chate', date_label: 'December 2025', photo_url: null, photo_by: null, added_by: 'Damo', created_at: ago(5) },
-          { id: a2, title: 'Splav Hrona', date_label: 'Leto 2025', photo_url: null, photo_by: null, added_by: 'Pato', created_at: ago(4) },
-          { id: a3, title: 'Nočná grilovačka', date_label: 'August 2024', photo_url: null, photo_by: null, added_by: 'Kipi', created_at: ago(3) }
-        ],
-        votes: [
-          [a1, 'Pisi', 9], [a1, 'Pato', 10], [a1, 'Kipi', 8], [a1, 'Maxx', 6], [a1, 'Damo', 10], [a1, 'Matopago', 7], [a1, 'Patkopalsa', 4], [a1, 'Sajmer', 2],
-          [a2, 'Pato', 7], [a2, 'Eik', 8], [a2, 'Sajmer', 6],
-          [a3, 'Kipi', 5], [a3, 'Matoush', 6]
-        ].map(function (v) { return { action_id: v[0], voter: v[1], score: v[2], created_at: ago(2), updated_at: ago(2) }; })
-      };
-    }
-    function read() {
-      try { var d = JSON.parse(localStorage.getItem(KEY)); if (d && d.actions && d.votes) return d; } catch (e) { /* ignore */ }
-      var s = seed(); write(s, true); return s;
-    }
-    function write(d, silent) {
-      try { localStorage.setItem(KEY, JSON.stringify(d)); } catch (e) { throw new UserError('Úložisko prehliadača je plné.'); }
-      if (!silent) listeners.forEach(function (f) { f(); });
-    }
-    window.addEventListener('storage', function (e) { if (e.key === KEY) listeners.forEach(function (f) { f(); }); });
-    return {
-      mode: 'demo',
-      load: function () {
-        return Promise.resolve(read()).then(function (d) {
-          return { actions: d.actions.slice(), votes: d.votes.slice(), profiles: (d.profiles || []).slice(), attendees: (d.attendees || []).slice() };
-        });
-      },
-      setAvatar: function (name, url) {
-        return Promise.resolve().then(function () {
-          var d = read();
-          d.profiles = (d.profiles || []).filter(function (p) { return p.name !== name; }).concat({ name: name, avatar_url: url });
-          write(d, true);
-        });
-      },
-      setAttendees: function (id, add, remove) {
-        return Promise.resolve().then(function () {
-          var d = read();
-          d.attendees = (d.attendees || []).filter(function (x) { return x.action_id !== id || (remove.indexOf(x.person) < 0 && add.indexOf(x.person) < 0); })
-            .concat(add.map(function (p) { return { action_id: id, person: p }; }));
-          write(d, true);
-        });
-      },
-      addAction: function (row) {
-        return Promise.resolve().then(function () {
-          var d = read(); d.actions.push(Object.assign({ id: uid(), created_at: new Date().toISOString() }, row)); write(d, true);
-        });
-      },
-      setPhoto: function (id, url, by) {
-        return Promise.resolve().then(function () {
-          var d = read(); d.actions.forEach(function (a) { if (a.id === id) { a.photo_url = url; a.photo_by = by; } }); write(d, true);
-        });
-      },
-      deleteAction: function (id) {
-        return Promise.resolve().then(function () {
-          var d = read();
-          d.actions = d.actions.filter(function (a) { return a.id !== id; });
-          d.votes = d.votes.filter(function (v) { return v.action_id !== id; });
-          d.attendees = (d.attendees || []).filter(function (x) { return x.action_id !== id; });
-          write(d, true);
-        });
-      },
-      vote: function (actionId, voter, score) {
-        return Promise.resolve().then(function () {
-          var d = read(), now = new Date().toISOString();
-          var v = d.votes.filter(function (x) { return x.action_id === actionId && x.voter === voter; })[0];
-          if (v) {
-            if (v.score === score) return;
-            if (cooldownLeft(v) > 0) throw new UserError(COOLDOWN_MSG);
-            v.score = score; v.updated_at = now;
-          } else {
-            d.votes.push({ action_id: actionId, voter: voter, score: score, created_at: now, updated_at: now });
-          }
-          write(d, true);
-        });
-      },
-      uploadPhoto: function (blob) { return blobToDataURL(blob); },
-      subscribe: function (fn) { listeners.push(fn); }
     };
   }
 
@@ -541,13 +437,13 @@
     if (state.user) {
       chip.className = 'user-chip';
       chip.setAttribute('aria-label', 'Prihlásený: ' + state.user + '. Otvoriť profil');
-      chip.append(avatar(state.user),
+      append(chip, [avatar(state.user),
         h('span', { class: 'uname' }, state.user),
-        isAdmin() ? h('span', { class: 'admin-tag' }, 'admin') : null);
+        isAdmin() ? h('span', { class: 'admin-tag' }, 'admin') : null]);
     } else {
       chip.className = 'user-chip empty';
       chip.setAttribute('aria-label', 'Vybrať meno');
-      chip.append(h('span', { class: 'avatar', 'aria-hidden': 'true' }, '?'), h('span', { class: 'uname' }, 'Vyber meno'));
+      chip.append(h('span', { class: 'avatar', 'aria-hidden': 'true' }, '?'), h('span', { class: 'uname' }, h('span', { class: 'wide' }, 'Vyber meno'), h('span', { class: 'narrow' }, 'Meno')));
     }
   }
 
@@ -998,24 +894,27 @@
   function submitVote(id, score) {
     if (!state.user) { openNamePicker(); return; }
     state.busy = true; render();
-    api.vote(id, state.user, score)
+    withTimeout(api.vote(id, state.user, score), 15000)
       .then(function () { state.pending = null; toast('Hlas uložený: ' + score + '/10'); return refresh(); })
       .catch(function (ex) { toast(errMsg(ex), 'error'); state.pending = null; return refresh(); })
       .then(function () { state.busy = false; render(); });
   }
 
-  var refreshing = null, again = false;
+  var refreshing = null, again = false, offline = false, retry = null;
   function refresh() {
     if (refreshing) { again = true; return refreshing; }
-    refreshing = api.load()
-      .then(function (d) { state.actions = d.actions || []; state.votes = d.votes || []; state.error = null;
+    clearTimeout(retry);
+    refreshing = withTimeout(api.load(), 12000)
+      .then(function (d) { state.actions = d.actions || []; state.votes = d.votes || []; state.error = null; offline = false;
         state.attendees = d.attendees || []; state.profiles = {};
         (d.profiles || []).forEach(function (p) { state.profiles[p.name] = p.avatar_url; });
       })
       .catch(function (e) {
         console.error(e);
-        if (!state.actions.length) state.error = 'Nepodarilo sa načítať dáta. Skontroluj pripojenie a obnov stránku.';
-        else toast('Spojenie vypadlo, skúšam znova…', 'error');
+        if (!state.actions.length) state.error = 'Nepodarilo sa načítať dáta. Skontroluj pripojenie, skúšam to znova…';
+        else if (!offline) toast('Spojenie vypadlo, skúšam znova…', 'error');
+        offline = true;
+        retry = setTimeout(function () { if (!document.hidden) refresh(); }, 5000);
       })
       .then(function () {
         state.loading = false; refreshing = null; render();
@@ -1050,9 +949,27 @@
   }
 
   // ---------------------------------------------------------------------------
-  // Štart
+  // Svetlý / tmavý režim (predvolený je tmavý, voľba sa pamätá v prehliadači)
   // ---------------------------------------------------------------------------
+  function isLight() { return document.documentElement.getAttribute('data-theme') === 'light'; }
+  function applyTheme(light) {
+    if (light) document.documentElement.setAttribute('data-theme', 'light');
+    else document.documentElement.removeAttribute('data-theme');
+    document.querySelector('meta[name="theme-color"]').setAttribute('content', light ? '#ffffff' : '#0d0e11');
+    var btn = document.getElementById('theme-btn'), label = light ? 'Zapnúť tmavý režim' : 'Zapnúť svetlý režim';
+    btn.setAttribute('aria-label', label); btn.title = label;
+  }
+  function toggleTheme() {
+    var light = !isLight();
+    applyTheme(light);
+    try { localStorage.setItem('dibacs-theme', light ? 'light' : 'dark'); } catch (e) { /* ignore */ }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Štart  // ---------------------------------------------------------------------------
   function init() {
+    applyTheme(isLight());
+    document.getElementById('theme-btn').addEventListener('click', toggleTheme);
     if (/[?&]egg\b/.test(location.search)) showEgg();
     scheduleEgg(25, 70);
     document.getElementById('user-chip').addEventListener('click', function () { if (state.user) openProfile(); else openNamePicker(); });
@@ -1066,20 +983,17 @@
     document.getElementById('search').addEventListener('input', debounce(function (e) { state.query = e.target.value; render(); }, 120));
 
     try {
-      var forceDemo = /[?&]demo\b/.test(location.search); // ukážka len v tomto prehliadači, bez ostrých dát
-      api = (CFG.SUPABASE_URL && CFG.SUPABASE_ANON_KEY && !forceDemo) ? supabaseBackend() : localBackend();
+      api = supabaseBackend();
     } catch (e) {
       state.loading = false; state.error = errMsg(e); render(); return;
     }
-    if (api.mode === 'demo') document.getElementById('demo-banner').hidden = false;
 
     render();
-    var slow = setTimeout(function () {
-      if (state.loading) { state.loading = false; state.error = 'Načítanie trvá príliš dlho. Skontroluj pripojenie a obnov stránku.'; render(); }
-    }, 10000);
-    refresh().then(function () { clearTimeout(slow); });
+    refresh();
     api.subscribe(debounce(refresh, 250));
     document.addEventListener('visibilitychange', function () { if (!document.hidden) refresh(); });
+    window.addEventListener('online', refresh);
+    window.addEventListener('pageshow', function (e) { if (e.persisted) refresh(); });
     setInterval(function () { if (!document.hidden && !state.pending) render(); }, 60000);
     if (!state.user) openNamePicker();
   }
