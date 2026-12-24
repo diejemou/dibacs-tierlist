@@ -367,12 +367,18 @@
     }, avatar(name), score ? h('span', { class: 'face-score ' + tierOf(score).cls }, score) : null);
   }
 
-  function peopleRow(s, noScores) {
-    var scores = {};
-    if (!noScores) s.votes.forEach(function (v) { scores[v.voter] = v.score; });
+  // Náhľad akcie: kto už hlasoval, od najvyššej známky
+  function votersRow(s) {
+    if (!s.count) return h('div', { class: 'people people-none' }, 'Zatiaľ nikto nehlasoval');
+    var votes = s.votes.slice().sort(function (x, y) { return y.score - x.score || NAMES.indexOf(x.voter) - NAMES.indexOf(y.voter); });
+    return h('div', { class: 'people' }, votes.map(function (v) { return face(v.voter, v.score); }));
+  }
+
+  // Detail akcie: kto tam bol
+  function peopleRow(s) {
     function edit(e) { e.stopPropagation(); requireUser(function () { openActionDialog(s.a.id, true); }); }
     return h('div', { class: 'people' },
-      s.people.map(function (n) { return face(n, scores[n]); }),
+      s.people.map(function (n) { return face(n); }),
       s.people.length
         ? h('button', { type: 'button', class: 'people-add', title: 'Upraviť, kto tam bol', 'aria-label': 'Upraviť, kto bol na akcii ' + s.a.title, onclick: edit }, '+')
         : h('button', { type: 'button', class: 'people-empty', onclick: edit }, '+ Označiť, kto tam bol'));
@@ -575,7 +581,7 @@
             h('div', { class: 'card-meta' }, a.date_label + ' · hlasovalo ' + s.count + '/' + NAMES.length)),
           scoreBadge(s.avg)),
         a.description ? h('button', { type: 'button', class: 'card-desc', onclick: function () { openDetail(a.id); } }, a.description) : null,
-        peopleRow(s),
+        votersRow(s),
         voteWidget(s)));
   }
 
@@ -1016,7 +1022,7 @@
       }, '+ Pridať popisok alebo spomienku'),
       voteWidget(s),
       h('h4', { class: 'sub-h' }, 'Kto tam bol'),
-      peopleRow(s, true),
+      peopleRow(s),
       s.guests.length ? h('div', { class: 'guests' }, s.guests.map(function (g) { return h('span', { class: 'guest' }, g); })) : null,
       h('h4', { class: 'sub-h' }, 'Kto ako hodnotil · ' + s.count + '/' + NAMES.length),
       voters,

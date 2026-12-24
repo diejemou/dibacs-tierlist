@@ -521,6 +521,7 @@ textarea.input { height: auto; min-height: 84px; padding: 10px 12px; line-height
 .face.none { opacity: .35; }
 .face.me .av { box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--accent); }
 .people { display: flex; flex-wrap: wrap; gap: 9px 6px; align-items: center; }
+.people-none { min-height: 34px; color: var(--muted); font-size: 13px; }
 .people-add {
   width: 32px; height: 32px; padding: 0; border-radius: 50%; border: 1px dashed var(--border-hover);
   background: transparent; color: var(--muted); font-size: 17px; line-height: 1; cursor: pointer;
