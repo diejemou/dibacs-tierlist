@@ -798,7 +798,7 @@
         e.preventDefault(); err.textContent = '';
         var row = { title: title.value.trim(), date_label: date.value.trim(), description: desc.value.trim() || null, guests: guestList(guests.value).join(', ') || null };
         if (!row.title) return fail('Vyplň názov akcie.', title);
-        if (eventTime(row.date_label) === null) return fail('Do dátumu napíš aspoň rok, napr. 2018 alebo Leto 2018.', date);
+        if (eventTime(row.date_label) === null && !(s && row.date_label === a.date_label)) return fail('Do dátumu napíš aspoň rok, napr. 2018 alebo Leto 2018.', date);
         if (!s && !noPhoto.checked) { var pe = pp.validate(); if (pe) return fail(pe); }
         submit.disabled = true; submit.textContent = 'Ukladám…';
         var now = pick.get();
