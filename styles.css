@@ -298,10 +298,31 @@ textarea.input { height: auto; min-height: 84px; padding: 10px 12px; line-height
   border: 1px solid var(--border); background: var(--surface-2);
   font-weight: 750; font-size: 13.5px; cursor: pointer; font-variant-numeric: tabular-nums;
 }
-.vbtn:hover:not(:disabled) { border-color: var(--accent); color: var(--accent-text); }
-.vbtn.mine { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
-.vbtn.pend { border-color: var(--accent); color: var(--accent-text); box-shadow: 0 0 0 2px rgba(var(--accent-rgb), .35); }
-.vbtn:disabled { cursor: not-allowed; opacity: .4; }
+/* Farba podľa známky: červená, oranžová, žltá, zelená, ružová, 10 = ružovo-zlatá */
+.vbtn { transition: background-color .12s, border-color .12s, color .12s, transform .12s, box-shadow .12s; }
+.v1, .v2, .vote-row:has(.v1:hover), .vote-row:has(.v2:hover) { --vc: 255, 84, 84; --vi: #2c0505; }
+.v3, .v4, .vote-row:has(.v3:hover), .vote-row:has(.v4:hover) { --vc: 255, 150, 54; --vi: #2b1300; }
+.v5, .v6, .vote-row:has(.v5:hover), .vote-row:has(.v6:hover) { --vc: 255, 216, 61; --vi: #2a2100; }
+.v7, .v8, .vote-row:has(.v7:hover), .vote-row:has(.v8:hover) { --vc: 82, 211, 126; --vi: #04250f; }
+.v9, .v10, .vote-row:has(.v9:hover), .vote-row:has(.v10:hover) { --vc: var(--accent-rgb); --vi: var(--accent-ink); }
+.vbtn.mine, .vbtn.pend { background: rgb(var(--vc)); border-color: rgb(var(--vc)); color: var(--vi); }
+.vbtn.pend { box-shadow: 0 0 0 3px rgba(var(--vc), .35); }
+.vbtn.v10.mine, .vbtn.v10.pend { background: linear-gradient(135deg, #ff6aa8, #ffc531); }
+@media (hover: hover) {
+  .vbtn:hover:not(:disabled) {
+    background: rgb(var(--vc)); border-color: rgb(var(--vc)); color: var(--vi);
+    transform: translateY(-2px); box-shadow: 0 5px 14px rgba(var(--vc), .4);
+  }
+  .vbtn.v10:hover:not(:disabled) {
+    background: linear-gradient(135deg, #ff6aa8, #ffc531); border-color: #ffc531;
+    transform: translateY(-3px) scale(1.1); box-shadow: 0 0 18px rgba(255, 170, 90, .75);
+  }
+  /* nižšie čísla sa jemne prifarbia, stupnica sa „naplní“ po miesto, kde je myš */
+  .vbtn:not(:disabled):not(.mine):not(.pend):has(~ .vbtn:hover) {
+    --vc: inherit; background: rgba(var(--vc), .2); border-color: rgba(var(--vc), .6);
+  }
+}
+@media (prefers-reduced-motion: reduce) { .vbtn, .vbtn:hover:not(:disabled) { transition: none; transform: none; } }.vbtn:disabled { cursor: not-allowed; opacity: .4; }
 .vbtn.mine:disabled { opacity: 1; }
 .vote-locked {
   width: 100%; height: 40px; border-radius: 9px; border: 1px dashed var(--border);

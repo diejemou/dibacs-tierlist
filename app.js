@@ -401,7 +401,7 @@
         var isMine = !!(mine && mine.score === n);
         row.append(h('button', {
           type: 'button',
-          class: 'vbtn' + (isMine ? ' mine' : '') + (pend === n ? ' pend' : ''),
+          class: 'vbtn v' + n + (isMine ? ' mine' : '') + (pend === n ? ' pend' : ''),
           disabled: (mine && left > 0) || state.busy,
           'aria-pressed': String(isMine),
           'aria-label': n + ' z 10',
