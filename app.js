@@ -5,6 +5,7 @@
   // Nastavenia
   // ---------------------------------------------------------------------------
   var NAMES = ['Pisi', 'Pato', 'Damo', 'Patkopalsa', 'Kipi', 'Maxx', 'Eik', 'Matopago', 'Matoush', 'Sajmer'];
+  var INITIALS = { Pisi: 'Pi', Pato: 'Pa', Damo: 'Da', Patkopalsa: 'PP', Kipi: 'Ki', Maxx: 'Mx', Eik: 'Ei', Matopago: 'Mp', Matoush: 'Ms', Sajmer: 'Sa' };
   var ADMINS = ['Damo', 'Matopago'];
   function isAdmin() { return ADMINS.indexOf(state.user) >= 0; }
   var COOLDOWN_MS = 24 * 60 * 60 * 1000;
@@ -30,6 +31,8 @@
     user: loadUser(),
     actions: [],
     votes: [],
+    profiles: {},       // meno -> odkaz na profilovku
+    attendees: [],      // { action_id, person }
     loading: true,
     error: null,
     tab: 'overview',
@@ -145,6 +148,35 @@
       });
     });
   }
+  // Štvorcový výrez na profilovku: ťahaním sa posúva, posuvníkom približuje
+  function avatarCropper(img) {
+    var VIEW = 240, OUT = 256, w = img.width, hh = img.height;
+    var base = VIEW / Math.min(w, hh), zoom = 1, cx = w / 2, cy = hh / 2, last = null;
+    var canvas = h('canvas', { class: 'crop', width: VIEW * 2, height: VIEW * 2, role: 'img', 'aria-label': 'Výrez profilovky' });
+    var range = h('input', { type: 'range', min: '1', max: '4', step: '0.01', value: '1', 'aria-label': 'Priblíženie' });
+    function paint(c) {
+      var half = VIEW / 2 / (base * zoom), ctx = c.getContext('2d');
+      cx = Math.min(w - half, Math.max(half, cx)); cy = Math.min(hh - half, Math.max(half, cy));
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(img, cx - half, cy - half, half * 2, half * 2, 0, 0, c.width, c.height);
+    }
+    canvas.addEventListener('pointerdown', function (e) { last = { x: e.clientX, y: e.clientY }; canvas.setPointerCapture(e.pointerId); });
+    canvas.addEventListener('pointermove', function (e) {
+      if (!last) return;
+      cx -= (e.clientX - last.x) / (base * zoom); cy -= (e.clientY - last.y) / (base * zoom);
+      last = { x: e.clientX, y: e.clientY }; paint(canvas);
+    });
+    ['pointerup', 'pointercancel'].forEach(function (t) { canvas.addEventListener(t, function () { last = null; }); });
+    range.addEventListener('input', function () { zoom = Number(range.value); paint(canvas); });
+    paint(canvas);
+    return {
+      el: h('div', { class: 'crop-box' }, canvas, range, h('span', { class: 'muted-small' }, 'Fotku posúvaj ťahaním, posuvníkom priblížiš.')),
+      toBlob: function () {
+        var c = document.createElement('canvas'); c.width = c.height = OUT; paint(c);
+        return new Promise(function (res, rej) { c.toBlob(function (b) { b ? res(b) : rej(new Error('toBlob')); }, 'image/jpeg', 0.85); });
+      }
+    };
+  }
   function blobToDataURL(blob) {
     return new Promise(function (res, rej) {
       var r = new FileReader(); r.onload = function () { res(r.result); }; r.onerror = rej; r.readAsDataURL(blob);
@@ -166,8 +198,17 @@
       load: function () {
         return Promise.all([
           sb.from('actions').select('id,title,date_label,photo_url,photo_by,added_by,created_at').order('created_at', { ascending: false }),
-          sb.from('votes').select('action_id,voter,score,created_at,updated_at')
-        ]).then(function (r) { return { actions: chk(r[0]), votes: chk(r[1]) }; });
+          sb.from('votes').select('action_id,voter,score,created_at,updated_at'),
+          sb.from('profiles').select('name,avatar_url'),
+          sb.from('attendees').select('action_id,person')
+        ]).then(function (r) { return { actions: chk(r[0]), votes: chk(r[1]), profiles: chk(r[2]), attendees: chk(r[3]) }; });
+      },
+      setAvatar: function (name, url) { return sb.from('profiles').upsert({ name: name, avatar_url: url }, { onConflict: 'name' }).then(chk); },
+      setAttendees: function (id, add, remove) {
+        var jobs = [];
+        if (add.length) jobs.push(sb.from('attendees').upsert(add.map(function (p) { return { action_id: id, person: p }; }), { onConflict: 'action_id,person', ignoreDuplicates: true }).then(chk));
+        if (remove.length) jobs.push(sb.from('attendees').delete().eq('action_id', id).in('person', remove).then(chk));
+        return Promise.all(jobs);
       },
       addAction: function (row) { return sb.from('actions').insert(row).then(chk); },
       setPhoto: function (id, url, by) { return sb.from('actions').update({ photo_url: url, photo_by: by }).eq('id', id).then(chk); },
@@ -190,6 +231,8 @@
         sb.channel('dibacs-live')
           .on('postgres_changes', { event: '*', schema: 'public', table: 'actions' }, fn)
           .on('postgres_changes', { event: '*', schema: 'public', table: 'votes' }, fn)
+          .on('postgres_changes', { event: '*', schema: 'public', table: 'profiles' }, fn)
+          .on('postgres_changes', { event: '*', schema: 'public', table: 'attendees' }, fn)
           .subscribe();
         setInterval(function () { if (!document.hidden) fn(); }, 30000); // poistka, keby realtime vypadol
       }
@@ -197,19 +240,35 @@
   }
 
   function localBackend() {
-    var KEY = 'dibacs-demo-v1';
+    var KEY = 'dibacs-demo-v2';
     var listeners = [];
     function ago(days) { return new Date(Date.now() - days * 86400000).toISOString(); }
+    function face(emoji, color) {
+      var c = document.createElement('canvas'); c.width = c.height = 128;
+      var x = c.getContext('2d');
+      x.fillStyle = color; x.fillRect(0, 0, 128, 128);
+      x.font = '84px "Segoe UI Emoji", "Apple Color Emoji", "Noto Color Emoji", sans-serif';
+      x.textAlign = 'center'; x.textBaseline = 'middle'; x.fillText(emoji, 64, 70);
+      return c.toDataURL('image/png');
+    }
     function seed() {
       var a1 = uid(), a2 = uid(), a3 = uid();
       return {
+        profiles: [
+          ['Pisi', '🐸', '#2f6b4f'], ['Pato', '🦆', '#3a5f8a'], ['Damo', '🐮', '#8a5a3a'], ['Kipi', '🐔', '#a5762b'],
+          ['Maxx', '🦊', '#4a3f7a'], ['Matopago', '🐻', '#2f6f7a'], ['Sajmer', '🐼', '#7a3f5c']
+        ].map(function (p) { return { name: p[0], avatar_url: face(p[1], p[2]) }; }),
+        attendees: [
+          [a1, 'Pisi'], [a1, 'Damo'], [a1, 'Pato'], [a1, 'Kipi'], [a1, 'Maxx'], [a1, 'Matopago'], [a1, 'Eik'],
+          [a2, 'Pato'], [a2, 'Eik'], [a2, 'Sajmer']
+        ].map(function (x) { return { action_id: x[0], person: x[1] }; }),
         actions: [
           { id: a1, title: 'Silvester na chate', date_label: 'December 2025', photo_url: null, photo_by: null, added_by: 'Damo', created_at: ago(5) },
           { id: a2, title: 'Splav Hrona', date_label: 'Leto 2025', photo_url: null, photo_by: null, added_by: 'Pato', created_at: ago(4) },
           { id: a3, title: 'Nočná grilovačka', date_label: 'August 2024', photo_url: null, photo_by: null, added_by: 'Kipi', created_at: ago(3) }
         ],
         votes: [
-          [a1, 'Pisi', 9], [a1, 'Pato', 10], [a1, 'Kipi', 8], [a1, 'Maxx', 9],
+          [a1, 'Pisi', 9], [a1, 'Pato', 10], [a1, 'Kipi', 8], [a1, 'Maxx', 6], [a1, 'Damo', 10], [a1, 'Matopago', 7], [a1, 'Patkopalsa', 4], [a1, 'Sajmer', 2],
           [a2, 'Pato', 7], [a2, 'Eik', 8], [a2, 'Sajmer', 6],
           [a3, 'Kipi', 5], [a3, 'Matoush', 6]
         ].map(function (v) { return { action_id: v[0], voter: v[1], score: v[2], created_at: ago(2), updated_at: ago(2) }; })
@@ -226,7 +285,26 @@
     window.addEventListener('storage', function (e) { if (e.key === KEY) listeners.forEach(function (f) { f(); }); });
     return {
       mode: 'demo',
-      load: function () { return Promise.resolve(read()).then(function (d) { return { actions: d.actions.slice(), votes: d.votes.slice() }; }); },
+      load: function () {
+        return Promise.resolve(read()).then(function (d) {
+          return { actions: d.actions.slice(), votes: d.votes.slice(), profiles: (d.profiles || []).slice(), attendees: (d.attendees || []).slice() };
+        });
+      },
+      setAvatar: function (name, url) {
+        return Promise.resolve().then(function () {
+          var d = read();
+          d.profiles = (d.profiles || []).filter(function (p) { return p.name !== name; }).concat({ name: name, avatar_url: url });
+          write(d, true);
+        });
+      },
+      setAttendees: function (id, add, remove) {
+        return Promise.resolve().then(function () {
+          var d = read();
+          d.attendees = (d.attendees || []).filter(function (x) { return x.action_id !== id || (remove.indexOf(x.person) < 0 && add.indexOf(x.person) < 0); })
+            .concat(add.map(function (p) { return { action_id: id, person: p }; }));
+          write(d, true);
+        });
+      },
       addAction: function (row) {
         return Promise.resolve().then(function () {
           var d = read(); d.actions.push(Object.assign({ id: uid(), created_at: new Date().toISOString() }, row)); write(d, true);
@@ -242,6 +320,7 @@
           var d = read();
           d.actions = d.actions.filter(function (a) { return a.id !== id; });
           d.votes = d.votes.filter(function (v) { return v.action_id !== id; });
+          d.attendees = (d.attendees || []).filter(function (x) { return x.action_id !== id; });
           write(d, true);
         });
       },
@@ -269,12 +348,14 @@
   // ---------------------------------------------------------------------------
   function computeStats() {
     var by = new Map();
-    state.actions.forEach(function (a) { by.set(a.id, { a: a, votes: [], sum: 0, count: 0, avg: null, mine: null }); });
+    state.actions.forEach(function (a) { by.set(a.id, { a: a, votes: [], sum: 0, count: 0, avg: null, mine: null, people: [] }); });
+    state.attendees.forEach(function (x) { var s = by.get(x.action_id); if (s) s.people.push(x.person); });
     state.votes.forEach(function (v) {
       var s = by.get(v.action_id); if (!s) return;
       s.votes.push(v); s.sum += v.score;
     });
     by.forEach(function (s) {
+      s.people.sort(function (x, y) { return NAMES.indexOf(x) - NAMES.indexOf(y); });
       s.count = s.votes.length;
       s.avg = s.count ? s.sum / s.count : null;
       s.mine = state.user ? (s.votes.filter(function (v) { return v.voter === state.user; })[0] || null) : null;
@@ -306,6 +387,57 @@
     b.style.fill = color;
     s.append(p, b);
     return s;
+  }
+
+  function avatar(name, cls) {
+    var el = h('span', { class: 'av' + (cls ? ' ' + cls : ''), 'aria-hidden': 'true', style: '--h:' + NAMES.indexOf(name) * 36 }, INITIALS[name]);
+    var url = safeUrl(state.profiles[name]);
+    if (url) {
+      var img = h('img', { src: url, alt: '', decoding: 'async', referrerpolicy: 'no-referrer' });
+      img.addEventListener('error', function () { img.remove(); }, { once: true });
+      el.append(img);
+    }
+    return el;
+  }
+
+  // Profilovka bez mena; meno (a hlas) sa ukáže po ťuknutí alebo pri prejdení myšou
+  function face(name, score, cls) {
+    var label = name + (score ? ' · ' + score + '/10' : '');
+    return h('button', {
+      type: 'button', class: 'face' + (cls ? ' ' + cls : ''), title: label, 'aria-label': label,
+      onclick: function (e) { e.stopPropagation(); toast(label); }
+    }, avatar(name), score ? h('span', { class: 'face-score ' + tierOf(score).cls }, score) : null);
+  }
+
+  function peopleRow(s, noScores) {
+    var scores = {};
+    if (!noScores) s.votes.forEach(function (v) { scores[v.voter] = v.score; });
+    function edit(e) { e.stopPropagation(); requireUser(function () { openPeopleDialog(s.a.id); }); }
+    return h('div', { class: 'people' },
+      s.people.map(function (n) { return face(n, scores[n]); }),
+      s.people.length
+        ? h('button', { type: 'button', class: 'people-add', title: 'Upraviť, kto tam bol', 'aria-label': 'Upraviť, kto bol na akcii ' + s.a.title, onclick: edit }, '+')
+        : h('button', { type: 'button', class: 'people-empty', onclick: edit }, '+ Označiť, kto tam bol'));
+  }
+
+  function peoplePicker(selected) {
+    var on = {};
+    selected.forEach(function (n) { on[n] = true; });
+    var btns = NAMES.map(function (n) {
+      var b = h('button', { type: 'button', class: 'pick', 'aria-pressed': String(!!on[n]), onclick: function () { on[n] = !on[n]; sync(); } }, avatar(n), h('span', {}, n));
+      return b;
+    });
+    var allBtn = h('button', { type: 'button', class: 'btn btn-sm btn-ghost', onclick: function () { var v = !isAll(); NAMES.forEach(function (n) { on[n] = v; }); sync(); } });
+    function isAll() { return NAMES.every(function (n) { return on[n]; }); }
+    function sync() {
+      btns.forEach(function (b, i) { b.setAttribute('aria-pressed', String(!!on[NAMES[i]])); });
+      allBtn.textContent = isAll() ? 'Zrušiť všetkých' : 'Označiť všetkých';
+    }
+    sync();
+    return {
+      el: h('div', { class: 'picks-box' }, h('div', { class: 'picks' }, btns), allBtn),
+      get: function () { return NAMES.filter(function (n) { return on[n]; }); }
+    };
   }
 
   function scoreBadge(avg, size) {
@@ -408,8 +540,8 @@
     chip.replaceChildren();
     if (state.user) {
       chip.className = 'user-chip';
-      chip.setAttribute('aria-label', 'Prihlásený: ' + state.user + '. Zmeniť meno');
-      chip.append(h('span', { class: 'avatar', 'aria-hidden': 'true' }, state.user.slice(0, 2).toUpperCase()),
+      chip.setAttribute('aria-label', 'Prihlásený: ' + state.user + '. Otvoriť profil');
+      chip.append(avatar(state.user),
         h('span', { class: 'uname' }, state.user),
         isAdmin() ? h('span', { class: 'admin-tag' }, 'admin') : null);
     } else {
@@ -480,6 +612,7 @@
             h('button', { type: 'button', class: 'card-title', onclick: function () { openDetail(a.id); } }, a.title),
             h('div', { class: 'card-meta' }, a.date_label + ' · hlasovalo ' + s.count + '/' + NAMES.length)),
           scoreBadge(s.avg)),
+        peopleRow(s),
         voteWidget(s)));
   }
 
@@ -571,11 +704,72 @@
             if (changed) toast('Teraz si: ' + n);
             if (after) after();
           }
-        }, n);
+        }, avatar(n), h('span', {}, n));
       })));
       body.append(h('div', { class: 'actions-row' },
         state.user ? h('button', { class: 'btn btn-ghost', type: 'button', onclick: function () { state.user = null; saveUser(null); state.pending = null; m.close(); render(); } }, 'Odhlásiť') : null,
         h('button', { class: 'btn', type: 'button', onclick: m.close }, state.user ? 'Zavrieť' : 'Len pozerám')));
+    });
+  }
+
+  function openProfile() {
+    var who = state.user;
+    openModal('Tvoj profil', function (body, m) {
+      var err = h('div', { class: 'form-error', role: 'alert' });
+      function save(btn, label, work, msg) {
+        err.textContent = ''; btn.disabled = true; btn.textContent = 'Ukladám…';
+        work().then(function () { m.close(); toast(msg); return refresh(); })
+          .catch(function (ex) { err.textContent = errMsg(ex); btn.disabled = false; btn.textContent = label; });
+      }
+      function pickFile(f) {
+        if (!f) return;
+        err.textContent = '';
+        resizeImage(f, 1200, 0.92).then(loadImg).then(function (img) {
+          var crop = avatarCropper(img);
+          var ok = h('button', { class: 'btn btn-primary', type: 'button' }, 'Uložiť profilovku');
+          ok.addEventListener('click', function () {
+            save(ok, 'Uložiť profilovku', function () {
+              return crop.toBlob().then(function (b) { return api.uploadPhoto(b); }).then(function (url) { return api.setAvatar(who, url); });
+            }, 'Profilovka uložená');
+          });
+          body.replaceChildren(crop.el, err, h('div', { class: 'actions-row' }, h('button', { class: 'btn btn-ghost', type: 'button', onclick: home }, 'Späť'), ok));
+        }).catch(function (e) { console.error(e); err.textContent = 'Túto fotku sa nepodarilo spracovať. Skús JPG alebo PNG.'; });
+      }
+      function home() {
+        var has = !!safeUrl(state.profiles[who]);
+        var fid = 'av-' + uid();
+        var input = h('input', { type: 'file', accept: 'image/*', id: fid, class: 'sr-only' });
+        input.addEventListener('change', function () { pickFile(input.files && input.files[0]); });
+        var del = has ? h('button', { class: 'btn btn-ghost', type: 'button' }, 'Odstrániť fotku') : null;
+        if (del) del.addEventListener('click', function () { save(del, 'Odstrániť fotku', function () { return api.setAvatar(who, null); }, 'Profilovka odstránená'); });
+        err.textContent = '';
+        body.replaceChildren(
+          h('div', { class: 'profile' }, avatar(who, 'xl'), h('div', { class: 'profile-name' }, who)),
+          err,
+          h('div', { class: 'profile-actions' }, input,
+            h('label', { class: 'btn btn-primary', for: fid }, has ? 'Zmeniť profilovku' : 'Pridať profilovku'), del,
+            h('button', { class: 'btn btn-ghost', type: 'button', onclick: function () { m.close(); openNamePicker(); } }, 'Nie som ' + who)));
+      }
+      home();
+    });
+  }
+
+  function openPeopleDialog(id) {
+    var s = stats.get(id); if (!s) return;
+    var before = s.people.slice();
+    openModal('Kto tam bol?', function (body, m) {
+      var pick = peoplePicker(before);
+      var err = h('div', { class: 'form-error', role: 'alert' });
+      var save = h('button', { class: 'btn btn-primary', type: 'button' }, 'Uložiť');
+      save.addEventListener('click', function () {
+        var now = pick.get();
+        err.textContent = ''; save.disabled = true; save.textContent = 'Ukladám…';
+        api.setAttendees(id, now.filter(function (n) { return before.indexOf(n) < 0; }), before.filter(function (n) { return now.indexOf(n) < 0; }))
+          .then(function () { m.close(); toast('Uložené'); return refresh(); })
+          .catch(function (ex) { err.textContent = errMsg(ex); save.disabled = false; save.textContent = 'Uložiť'; });
+      });
+      body.append(h('p', { class: 'muted-p' }, s.a.title + ' · ' + s.a.date_label), pick.el, err,
+        h('div', { class: 'actions-row' }, h('button', { class: 'btn btn-ghost', type: 'button', onclick: m.close }, 'Zrušiť'), save));
     });
   }
 
@@ -671,6 +865,7 @@
       var title = h('input', { class: 'input', maxlength: '80', autocomplete: 'off', placeholder: 'napr. Silvester na chate' });
       var date = h('input', { class: 'input', maxlength: '30', autocomplete: 'off', placeholder: 'napr. Leto 2024 alebo August 2023' });
       var pp = photoPicker();
+      var pick = peoplePicker([]);
       var noPhoto = h('input', { type: 'checkbox' });
       noPhoto.addEventListener('change', function () { pp.setDisabled(noPhoto.checked); });
       var err = h('div', { class: 'form-error', role: 'alert' });
@@ -680,6 +875,7 @@
         field('Orientačný dátum', date),
         h('div', { class: 'field' }, h('span', { class: 'lbl' }, 'Miniatúra'), pp.el),
         h('label', { class: 'check' }, noPhoto, h('span', {}, 'Nemám fotku, nech ju doplní niekto iný')),
+        h('div', { class: 'field' }, h('span', { class: 'lbl' }, 'Kto tam bol (nepovinné)'), pick.el),
         err,
         h('div', { class: 'actions-row' }, h('button', { class: 'btn btn-ghost', type: 'button', onclick: m.close }, 'Zrušiť'), submit));
 
@@ -691,10 +887,16 @@
         if (!d) return fail('Vyplň orientačný dátum.', date);
         if (!noPhoto.checked) { var pe = pp.validate(); if (pe) return fail(pe); }
         submit.disabled = true; submit.textContent = 'Ukladám…';
-        var who = state.user;
+        var who = state.user, id = uid(), people = pick.get();
         (noPhoto.checked ? Promise.resolve(null) : pp.getUrl())
           .then(function (url) {
-            return api.addAction({ title: t, date_label: d, photo_url: url, photo_by: url ? who : null, added_by: who });
+            return api.addAction({ id: id, title: t, date_label: d, photo_url: url, photo_by: url ? who : null, added_by: who });
+          })
+          .then(function () {
+            // akcia už je uložená – chyba pri označení ľudí ju nesmie pridať druhýkrát
+            return people.length ? api.setAttendees(id, people, []).catch(function (e) {
+              console.error(e); toast('Akcia je pridaná, ale ľudí sa nepodarilo označiť.', 'error');
+            }) : null;
           })
           .then(function () { m.close(); toast('Akcia pridaná'); state.sort = 'new'; return refresh(); })
           .catch(function (ex) { fail(errMsg(ex)); submit.disabled = false; submit.textContent = 'Pridať akciu'; });
@@ -746,11 +948,9 @@
       if (vx && vy) return vy.score - vx.score;
       if (vx) return -1; if (vy) return 1; return 0;
     });
-    var voters = h('ul', { class: 'voters' }, order.map(function (n) {
+    var voters = h('div', { class: 'voters' }, order.map(function (n) {
       var v = byVoter[n];
-      return h('li', { class: 'voter' + (v ? '' : ' none') + (n === state.user ? ' me' : '') },
-        h('span', {}, n),
-        v ? h('span', { class: 'score ' + tierOf(v.score).cls }, String(v.score)) : h('span', {}, '—'));
+      return face(n, v ? v.score : null, 'lg' + (v ? '' : ' none') + (n === state.user ? ' me' : ''));
     }));
 
     var actions = h('div', { class: 'detail-actions' });
@@ -785,6 +985,8 @@
           h('div', { class: 'detail-sub' }, 'Pridal(a): ' + (a.added_by || '—') + photoBy + ' · ' + plVotes(s.count))),
         scoreBadge(s.avg, 'lg')),
       voteWidget(s),
+      h('h4', { class: 'sub-h' }, 'Kto tam bol' + (s.people.length ? ' · ' + s.people.length : '')),
+      peopleRow(s, true),
       h('h4', { class: 'sub-h' }, 'Kto ako hodnotil · ' + s.count + '/' + NAMES.length),
       voters,
       actions);
@@ -806,7 +1008,10 @@
   function refresh() {
     if (refreshing) { again = true; return refreshing; }
     refreshing = api.load()
-      .then(function (d) { state.actions = d.actions || []; state.votes = d.votes || []; state.error = null; })
+      .then(function (d) { state.actions = d.actions || []; state.votes = d.votes || []; state.error = null;
+        state.attendees = d.attendees || []; state.profiles = {};
+        (d.profiles || []).forEach(function (p) { state.profiles[p.name] = p.avatar_url; });
+      })
       .catch(function (e) {
         console.error(e);
         if (!state.actions.length) state.error = 'Nepodarilo sa načítať dáta. Skontroluj pripojenie a obnov stránku.';
@@ -850,7 +1055,7 @@
   function init() {
     if (/[?&]egg\b/.test(location.search)) showEgg();
     scheduleEgg(25, 70);
-    document.getElementById('user-chip').addEventListener('click', function () { openNamePicker(); });
+    document.getElementById('user-chip').addEventListener('click', function () { if (state.user) openProfile(); else openNamePicker(); });
     document.getElementById('add-btn').addEventListener('click', openAddDialog);
     document.querySelectorAll('.tab').forEach(function (t) {
       t.addEventListener('click', function () { state.tab = t.dataset.tab; render(); window.scrollTo({ top: 0 }); });
@@ -861,7 +1066,8 @@
     document.getElementById('search').addEventListener('input', debounce(function (e) { state.query = e.target.value; render(); }, 120));
 
     try {
-      api = (CFG.SUPABASE_URL && CFG.SUPABASE_ANON_KEY) ? supabaseBackend() : localBackend();
+      var forceDemo = /[?&]demo\b/.test(location.search); // ukážka len v tomto prehliadači, bez ostrých dát
+      api = (CFG.SUPABASE_URL && CFG.SUPABASE_ANON_KEY && !forceDemo) ? supabaseBackend() : localBackend();
     } catch (e) {
       state.loading = false; state.error = errMsg(e); render(); return;
     }
