@@ -33,6 +33,7 @@
     votes: [],
     profiles: {},       // meno -> odkaz na profilovku
     attendees: [],      // { action_id, person }
+    photos: [],         // { id, action_id, url, thumb_url, added_by }
     loading: true,
     error: null,
     tab: 'overview',
@@ -112,6 +113,7 @@
     });
   }
   function fmtAvg(avg) { return avg === null ? '–' : avg.toFixed(1).replace('.', ','); }
+  function plPhotos(n) { return n === 1 ? '1 fotka' : (n >= 2 && n <= 4 ? n + ' fotky' : n + ' fotiek'); }
   function plVotes(n) { return n === 1 ? '1 hlas' : (n >= 2 && n <= 4 ? n + ' hlasy' : n + ' hlasov'); }
   function tierOf(avg) {
     var r = Math.round(avg);
@@ -221,8 +223,9 @@
           sb.from('actions').select('id,title,date_label,description,guests,photo_url,photo_by,added_by,created_at').order('created_at', { ascending: false }),
           sb.from('votes').select('action_id,voter,score,created_at,updated_at'),
           sb.from('profiles').select('name,avatar_url'),
-          sb.from('attendees').select('action_id,person')
-        ]).then(function (r) { return { actions: chk(r[0]), votes: chk(r[1]), profiles: chk(r[2]), attendees: chk(r[3]) }; });
+          sb.from('attendees').select('action_id,person'),
+          sb.from('photos').select('id,action_id,url,thumb_url,added_by').order('created_at').order('pos')
+        ]).then(function (r) { return { actions: chk(r[0]), votes: chk(r[1]), profiles: chk(r[2]), attendees: chk(r[3]), photos: chk(r[4]) }; });
       },
       setAvatar: function (name, url) { return sb.from('profiles').upsert({ name: name, avatar_url: url }, { onConflict: 'name' }).then(chk); },
       setAttendees: function (id, add, remove) {
@@ -233,7 +236,13 @@
       },
       addAction: function (row) { return sb.from('actions').insert(row).then(chk); },
       updateAction: function (id, patch) { return sb.from('actions').update(patch).eq('id', id).then(chk); },
-      setPhoto: function (id, url, by) { return sb.from('actions').update({ photo_url: url, photo_by: by }).eq('id', id).then(chk); },
+      addPhotos: function (id, list, by) {
+        return sb.from('photos').insert(list.map(function (p, i) { return { action_id: id, url: p.url, thumb_url: p.thumb, added_by: by, pos: i }; })).then(chk);
+      },
+      deletePhoto: function (actionId, p) {
+        return p.id ? sb.from('photos').delete().eq('id', p.id).then(chk)
+          : sb.from('actions').update({ photo_url: null, photo_by: null }).eq('id', actionId).then(chk); // fotka zo staršej verzie
+      },
       deleteAction: function (id) { return sb.from('actions').delete().eq('id', id).then(chk); },
       vote: function (actionId, voter, score) {
         return sb.from('votes').upsert({ action_id: actionId, voter: voter, score: score }, { onConflict: 'action_id,voter' })
@@ -257,6 +266,7 @@
             .on('postgres_changes', { event: '*', schema: 'public', table: 'votes' }, fn)
             .on('postgres_changes', { event: '*', schema: 'public', table: 'profiles' }, fn)
             .on('postgres_changes', { event: '*', schema: 'public', table: 'attendees' }, fn)
+            .on('postgres_changes', { event: '*', schema: 'public', table: 'photos' }, fn)
             .subscribe(function (status) { if (status === 'SUBSCRIBED') fn(); }); // aj po obnovení spojenia dotiahni, čo medzitým ušlo
         } catch (e) { console.error(e); }
       }
@@ -268,7 +278,11 @@
   // ---------------------------------------------------------------------------
   function computeStats() {
     var by = new Map();
-    state.actions.forEach(function (a) { by.set(a.id, { a: a, time: eventTime(a.date_label), guests: guestList(a.guests), votes: [], sum: 0, count: 0, avg: null, mine: null, people: [] }); });
+    state.actions.forEach(function (a) { by.set(a.id, { a: a, time: eventTime(a.date_label), guests: guestList(a.guests), votes: [], sum: 0, count: 0, avg: null, mine: null, people: [], photos: safeUrl(a.photo_url) ? [{ id: null, url: a.photo_url, thumb: a.photo_url, by: a.photo_by }] : [] }); });
+    state.photos.forEach(function (p) {
+      var s = by.get(p.action_id), url = safeUrl(p.url);
+      if (s && url) s.photos.push({ id: p.id, url: url, thumb: safeUrl(p.thumb_url) || url, by: p.added_by });
+    });
     state.attendees.forEach(function (x) { var s = by.get(x.action_id); if (s) s.people.push(x.person); });
     state.votes.forEach(function (v) {
       var s = by.get(v.action_id); if (!s) return;
@@ -366,16 +380,20 @@
     return h('span', { class: 'score ' + tierOf(avg).cls + (size ? ' ' + size : ''), title: 'Priemer ' + fmtAvg(avg) + ' / 10' }, fmtAvg(avg));
   }
 
-  function thumb(a, size) {
-    var cls = 'thumb' + (size ? ' ' + size : '');
-    var url = safeUrl(a.photo_url);
-    if (url) {
-      var img = h('img', { src: url, alt: a.title, loading: 'lazy', decoding: 'async', referrerpolicy: 'no-referrer' });
-      var box = h('div', { class: cls }, img);
-      img.addEventListener('error', function () {
-        img.replaceWith(h('div', { class: 'thumb-broken' }, 'Obrázok sa nenačítal'));
-      }, { once: true });
-      return box;
+  // Jedna fotka alebo koláž z prvých štyroch; s onPick sa dá na jednotlivé fotky klikať
+  function thumb(s, size, onPick) {
+    var a = s.a, n = s.photos.length, cls = 'thumb' + (size ? ' ' + size : '');
+    if (n) {
+      var shown = s.photos.slice(0, 4);
+      return h('div', { class: cls + (n > 1 ? ' collage c' + shown.length : '') }, shown.map(function (p, i) {
+        var img = h('img', { src: n === 1 && onPick ? p.url : p.thumb, alt: a.title, loading: 'lazy', decoding: 'async', referrerpolicy: 'no-referrer' });
+        img.addEventListener('error', function () {
+          img.replaceWith(h('div', { class: 'thumb-broken' }, size === 'sm' ? '' : 'Obrázok sa nenačítal'));
+        }, { once: true });
+        return h(onPick ? 'button' : 'div', onPick
+          ? { class: 'shot', type: 'button', 'aria-label': 'Otvoriť fotku ' + (i + 1) + ' z ' + n, onclick: function () { onPick(i); } }
+          : { class: 'shot' }, img, i === 3 && n > 4 ? h('span', { class: 'shot-more' }, '+' + (n - 4)) : null);
+      }));
     }
     return h('button', {
       class: cls + ' missing', type: 'button', title: 'Doplň fotku', 'aria-label': 'Doplň fotku k akcii ' + a.title,
@@ -490,7 +508,7 @@
         onkeydown: function (e) { if (e.key === 'Enter' && e.target === e.currentTarget) openDetail(a.id); }
       },
         rk,
-        thumb(a, 'sm'),
+        thumb(s, 'sm'),
         h('div', { class: 'top-main' },
           h('div', { class: 'top-title' }, a.title),
           h('div', { class: 'top-meta' }, a.date_label + ' · ' + plVotes(s.count))),
@@ -504,7 +522,7 @@
     document.getElementById('all-count').textContent = list.length ? String(list.length) : '';
     if (q) list = list.filter(function (s) { return norm(s.a.title).indexOf(q) >= 0; });
     if (state.sort === 'best') list.sort(cmpBest);
-    else if (state.sort === 'nophoto') list = list.filter(function (s) { return !safeUrl(s.a.photo_url); }).sort(cmpNew);
+    else if (state.sort === 'nophoto') list = list.filter(function (s) { return !s.photos.length; }).sort(cmpNew);
     else list.sort(cmpNew);
 
     if (!list.length) {
@@ -523,8 +541,8 @@
 
   function card(s) {
     var a = s.a;
-    var th = thumb(a, '');
-    if (safeUrl(a.photo_url)) th.addEventListener('click', function () { openDetail(a.id); });
+    var th = thumb(s, '');
+    if (s.photos.length) th.addEventListener('click', function () { openDetail(a.id); });
     return h('article', { class: 'card' },
       th,
       h('div', { class: 'card-body' },
@@ -557,7 +575,7 @@
 
   function tile(s) {
     var a = s.a;
-    var th = thumb(a, 'sm');
+    var th = thumb(s, 'sm');
     if (s.avg !== null) th.append(h('span', { class: 'tile-score ' + tierOf(s.avg).cls }, fmtAvg(s.avg)));
     return h('div', {
       class: 'tile', role: 'button', tabindex: '0', 'aria-label': a.title,
@@ -573,7 +591,7 @@
 
   function openModal(title, build, opts) {
     opts = opts || {};
-    var overlay = h('div', { class: 'overlay' });
+    var overlay = h('div', { class: 'overlay' + (opts.cls ? ' ' + opts.cls : '') });
     var body = h('div', { class: 'dialog-body' });
     var titleEl = h('h3', {}, title);
     var closed = false;
@@ -592,9 +610,52 @@
     document.addEventListener('keydown', onKey);
     document.getElementById('modal-root').append(overlay);
     document.body.style.overflow = 'hidden';
-    var m = { close: close, body: body, titleEl: titleEl };
+    var m = { close: close, body: body, titleEl: titleEl, overlay: overlay };
     build(body, m);
     return m;
+  }
+
+  // Prehliadač fotiek: šípky, klávesnica alebo potiahnutie prstom
+  function openViewer(id, index) {
+    var m, startX = null;
+    function photos() { var s = stats.get(id); return s ? s.photos : []; }
+    function go(step) { var n = photos().length; if (n > 1) { index = (index + step + n) % n; show(); } }
+    function onKey(e) {
+      if (topOverlay() !== m.overlay) return;
+      if (e.key === 'ArrowRight') go(1); else if (e.key === 'ArrowLeft') go(-1);
+    }
+    function show() {
+      var list = photos(), n = list.length;
+      if (!n) { m.close(); return; }
+      index = Math.min(index, n - 1);
+      var p = list[index];
+      m.titleEl.textContent = stats.get(id).a.title;
+      var img = h('img', { src: p.url, alt: 'Fotka ' + (index + 1) + ' z ' + n, draggable: 'false', referrerpolicy: 'no-referrer' });
+      img.addEventListener('error', function () { img.replaceWith(h('div', { class: 'thumb-broken' }, 'Obrázok sa nenačítal')); }, { once: true });
+      var stage = h('div', { class: 'stage' }, img,
+        n > 1 ? h('button', { type: 'button', class: 'nav prev', 'aria-label': 'Predchádzajúca fotka', onclick: function () { go(-1); } }, '‹') : null,
+        n > 1 ? h('button', { type: 'button', class: 'nav next', 'aria-label': 'Ďalšia fotka', onclick: function () { go(1); } }, '›') : null);
+      stage.addEventListener('pointerdown', function (e) { startX = e.clientX; });
+      stage.addEventListener('pointerup', function (e) {
+        var dx = startX === null ? 0 : e.clientX - startX; startX = null;
+        if (Math.abs(dx) > 45) go(dx < 0 ? 1 : -1);
+      });
+      var foot = h('div', { class: 'viewer-foot' },
+        h('span', {}, (index + 1) + '/' + n + (p.by ? ' · pridal(a) ' + p.by : '')),
+        isAdmin() || (state.user && p.by === state.user)
+          ? h('button', { type: 'button', class: 'btn btn-sm btn-danger', onclick: function () { remove(p); } }, 'Odstrániť fotku') : null);
+      m.body.replaceChildren(stage, foot);
+      if (n > 1) new Image().src = list[(index + 1) % n].url; // ďalšia fotka sa načíta dopredu
+    }
+    function remove(p) {
+      confirmDialog('Odstrániť fotku?', 'Fotka zmizne všetkým. Nedá sa to vrátiť.', 'Odstrániť').then(function (ok) {
+        if (!ok) return;
+        return api.deletePhoto(id, p).then(function () { toast('Fotka odstránená'); return refresh(); }).then(show);
+      }).catch(function (ex) { toast(errMsg(ex), 'error'); });
+    }
+    m = openModal('', function () {}, { cls: 'viewer', onClose: function () { document.removeEventListener('keydown', onKey); } });
+    document.addEventListener('keydown', onKey);
+    show();
   }
 
   function confirmDialog(title, text, okLabel) {
@@ -682,14 +743,15 @@
     return h('div', { class: 'field' }, h('label', { for: id }, label), input);
   }
 
+  var MAX_PHOTOS = 10; // naraz
   function photoPicker() {
-    var mode = 'file', file = null, previewUrl = null;
-    var segFile = h('button', { type: 'button', 'aria-pressed': 'true' }, 'Nahrať fotku');
+    var mode = 'file', files = [], urls = [];
+    var segFile = h('button', { type: 'button', 'aria-pressed': 'true' }, 'Nahrať fotky');
     var segUrl = h('button', { type: 'button', 'aria-pressed': 'false' }, 'Vložiť odkaz');
     var fid = 'pp-' + uid();
-    var fileInput = h('input', { type: 'file', accept: 'image/*', id: fid, class: 'sr-only' });
-    var dropMain = h('span', { class: 'pp-drop-main' }, 'Vybrať fotku');
-    var drop = h('label', { class: 'pp-drop', for: fid }, dropMain, h('span', { class: 'pp-drop-sub' }, 'z galérie alebo z počítača · automaticky sa zmenší'));
+    var fileInput = h('input', { type: 'file', accept: 'image/*', multiple: true, id: fid, class: 'sr-only' });
+    var dropMain = h('span', { class: 'pp-drop-main' }, 'Vybrať fotky');
+    var drop = h('label', { class: 'pp-drop', for: fid }, dropMain, h('span', { class: 'pp-drop-sub' }, 'jednu alebo viac naraz · automaticky sa zmenšia'));
     var filePane = h('div', {}, fileInput, drop);
     var urlInput = h('input', { type: 'url', class: 'input', placeholder: 'https://…', inputmode: 'url', autocomplete: 'off', 'aria-label': 'Odkaz na obrázok' });
     var urlPane = h('div', { hidden: true }, urlInput);
@@ -704,63 +766,74 @@
       if (m === 'url') setTimeout(function () { urlInput.focus(); }, 0);
       showPreview();
     }
-    function setFile(f) {
-      file = f || null;
-      if (previewUrl) URL.revokeObjectURL(previewUrl);
-      previewUrl = file ? URL.createObjectURL(file) : null;
-      dropMain.textContent = file ? file.name : 'Vybrať fotku';
+    function setFiles(list) {
+      files = Array.from(list || []);
+      urls.forEach(function (u) { URL.revokeObjectURL(u); });
+      urls = files.slice(0, MAX_PHOTOS).map(function (f) { return URL.createObjectURL(f); });
+      dropMain.textContent = !files.length ? 'Vybrať fotky' : (files.length === 1 ? files[0].name : plPhotos(files.length));
       showPreview();
     }
     function showPreview() {
-      var src = null;
-      if (mode === 'file') src = previewUrl;
-      else { var u = urlInput.value.trim(); if (/^https:\/\/\S+$/i.test(u)) src = u; }
-      preview.replaceChildren(); preview.hidden = !src;
-      if (src) {
+      var u = urlInput.value.trim();
+      var srcs = mode === 'file' ? urls : (/^https:\/\/\S+$/i.test(u) ? [u] : []);
+      preview.className = 'pp-preview' + (srcs.length > 1 ? ' many' : '');
+      preview.hidden = !srcs.length;
+      preview.replaceChildren.apply(preview, srcs.map(function (src) {
         var img = h('img', { src: src, alt: 'Náhľad', referrerpolicy: 'no-referrer' });
         img.addEventListener('error', function () {
-          preview.replaceChildren(h('div', { class: 'pp-bad' }, mode === 'url' ? 'Z tohto odkazu sa obrázok nenačítal.' : 'Túto fotku prehliadač nevie zobraziť – skús JPG alebo PNG.'));
+          img.replaceWith(h('div', { class: 'pp-bad' }, mode === 'url' ? 'Z tohto odkazu sa obrázok nenačítal.' : 'Túto fotku prehliadač nevie zobraziť – skús JPG alebo PNG.'));
         });
-        preview.append(img);
-      }
+        return img;
+      }));
     }
     segFile.addEventListener('click', function () { setMode('file'); });
     segUrl.addEventListener('click', function () { setMode('url'); });
-    fileInput.addEventListener('change', function () { setFile(fileInput.files && fileInput.files[0]); });
+    fileInput.addEventListener('change', function () { setFiles(fileInput.files); });
     urlInput.addEventListener('input', debounce(showPreview, 350));
     drop.addEventListener('dragover', function (e) { e.preventDefault(); drop.classList.add('over'); });
     drop.addEventListener('dragleave', function () { drop.classList.remove('over'); });
     drop.addEventListener('drop', function (e) {
       e.preventDefault(); drop.classList.remove('over');
-      if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0]) setFile(e.dataTransfer.files[0]);
+      if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length) setFiles(e.dataTransfer.files);
     });
+
+    function uploadOne(file) {
+      // malá verzia do koláže, veľká na prezeranie
+      return Promise.all([resizeImage(file, 1600, 0.82), resizeImage(file, 640, 0.78)]).catch(function () {
+        throw new UserError('Fotku „' + file.name + '“ sa nepodarilo spracovať. Skús JPG alebo PNG.');
+      }).then(function (b) {
+        return Promise.all([api.uploadPhoto(b[0]), api.uploadPhoto(b[1])]).catch(function (e) {
+          console.error(e); throw new UserError('Fotku sa nepodarilo nahrať. Skús to znova.');
+        });
+      }).then(function (u) { return { url: u[0], thumb: u[1] }; });
+    }
 
     return {
       el: el,
       setDisabled: function (d) { el.classList.toggle('disabled', d); },
       validate: function () {
         if (mode === 'file') {
-          if (!file) return 'Vyber fotku (alebo začiarkni, že ju nemáš).';
-          if (file.type && !/^image\//.test(file.type)) return 'Vybraný súbor nie je obrázok.';
+          if (!files.length) return 'Vyber aspoň jednu fotku.';
+          if (files.length > MAX_PHOTOS) return 'Naraz sa dá pridať najviac ' + MAX_PHOTOS + ' fotiek.';
+          if (files.some(function (f) { return f.type && !/^image\//.test(f.type); })) return 'Vybraný súbor nie je obrázok.';
           return null;
         }
         var u = urlInput.value.trim();
-        if (!u) return 'Vlož odkaz na obrázok (alebo začiarkni, že fotku nemáš).';
+        if (!u) return 'Vlož odkaz na obrázok.';
         if (!/^https:\/\/\S+$/i.test(u)) return 'Odkaz musí začínať https://';
         return null;
       },
-      getUrl: function () {
-        if (mode === 'url') return Promise.resolve(urlInput.value.trim());
-        return resizeImage(file).catch(function () {
-          throw new UserError('Túto fotku sa nepodarilo spracovať. Skús JPG alebo PNG.');
-        }).then(function (blob) {
-          return api.uploadPhoto(blob).catch(function (e) {
-            console.error(e); throw new UserError('Fotku sa nepodarilo nahrať. Skús to znova.');
-          });
-        });
+      // nahráva po jednej, aby to zvládol aj slabší mobil; onStep(koľká, z koľkých)
+      upload: function (onStep) {
+        if (mode === 'url') return Promise.resolve([{ url: urlInput.value.trim(), thumb: null }]);
+        var out = [];
+        return files.reduce(function (prev, f, i) {
+          return prev.then(function () { onStep(i + 1, files.length); return uploadOne(f); }).then(function (r) { out.push(r); });
+        }, Promise.resolve()).then(function () { return out; });
       }
     };
   }
+  function uploadLabel(btn) { return function (i, n) { btn.textContent = n > 1 ? 'Nahrávam ' + i + '/' + n + '…' : 'Nahrávam…'; }; }
 
   // Bez id pridáva novú akciu, s id upravuje existujúcu (fotka sa mení zvlášť)
   function openActionDialog(id, toPeople) {
@@ -786,7 +859,7 @@
         field('Názov akcie', title),
         field('Dátum (stačí aj rok)', date),
         field('Popisok (nepovinné)', desc),
-        s ? null : h('div', { class: 'field' }, h('span', { class: 'lbl' }, 'Miniatúra'), pp.el),
+        s ? null : h('div', { class: 'field' }, h('span', { class: 'lbl' }, 'Fotky'), pp.el),
         s ? null : h('label', { class: 'check' }, noPhoto, h('span', {}, 'Nemám fotku, nech ju doplní niekto iný')),
         people,
         field('Kto ešte (mimo Bidacs)', guests),
@@ -811,10 +884,16 @@
           work = (Object.keys(patch).length ? api.updateAction(id, patch) : Promise.resolve()).then(function () { return api.setAttendees(id, add, remove); });
         } else {
           var who = state.user, newId = uid();
-          work = (noPhoto.checked ? Promise.resolve(null) : pp.getUrl())
-            .then(function (url) { return api.addAction(Object.assign({ id: newId, photo_url: url, photo_by: url ? who : null, added_by: who }, row)); })
+          work = (noPhoto.checked ? Promise.resolve([]) : pp.upload(uploadLabel(submit)))
+            .then(function (list) {
+              return api.addAction(Object.assign({ id: newId, added_by: who }, row)).then(function () {
+                return list.length ? api.addPhotos(newId, list, who).catch(function (e) {
+                  console.error(e); toast('Akcia je pridaná, ale fotky sa nepodarilo uložiť.', 'error');
+                }) : null;
+              });
+            })
             .then(function () {
-              // akcia už je uložená – chyba pri označení ľudí ju nesmie pridať druhýkrát
+              // akcia už je uložená – chyba pri fotkách či ľuďoch ju nesmie pridať druhýkrát
               return api.setAttendees(newId, add, []).catch(function (e) {
                 console.error(e); toast('Akcia je pridaná, ale ľudí sa nepodarilo označiť.', 'error');
               });
@@ -828,21 +907,22 @@
       else if (!s) setTimeout(function () { title.focus(); }, 60);
     });
   }
+
   function openPhotoDialog(id) {
     var s = stats.get(id); if (!s) return;
-    var a = s.a, had = !!safeUrl(a.photo_url);
-    openModal(had ? 'Zmeniť fotku' : 'Doplniť fotku', function (body, m) {
+    var a = s.a;
+    openModal(s.photos.length ? 'Pridať ďalšie fotky' : 'Doplniť fotky', function (body, m) {
       var pp = photoPicker();
       var err = h('div', { class: 'form-error', role: 'alert' });
-      var save = h('button', { class: 'btn btn-primary', type: 'button' }, 'Uložiť fotku');
+      var save = h('button', { class: 'btn btn-primary', type: 'button' }, 'Uložiť');
       save.addEventListener('click', function () {
         err.textContent = '';
         var pe = pp.validate(); if (pe) { err.textContent = pe; return; }
-        save.disabled = true; save.textContent = 'Ukladám…';
-        pp.getUrl()
-          .then(function (url) { return api.setPhoto(id, url, state.user); })
-          .then(function () { m.close(); toast('Fotka uložená'); return refresh(); })
-          .catch(function (ex) { err.textContent = errMsg(ex); save.disabled = false; save.textContent = 'Uložiť fotku'; });
+        save.disabled = true; save.textContent = 'Nahrávam…';
+        pp.upload(uploadLabel(save))
+          .then(function (list) { return api.addPhotos(id, list, state.user).then(function () { return list.length; }); })
+          .then(function (n) { m.close(); toast(n === 1 ? 'Fotka pridaná' : 'Pridané: ' + plPhotos(n)); return refresh(); })
+          .catch(function (ex) { err.textContent = errMsg(ex); save.disabled = false; save.textContent = 'Uložiť'; });
       });
       body.append(h('p', { class: 'muted-p' }, a.title + ' · ' + a.date_label), pp.el, err,
         h('div', { class: 'actions-row' }, h('button', { class: 'btn btn-ghost', type: 'button', onclick: m.close }, 'Zrušiť'), save));
@@ -877,8 +957,10 @@
 
     var actions = h('div', { class: 'detail-actions' });
     var left = h('div', { class: 'actions-row' }, h('button', { class: 'btn btn-sm', type: 'button', onclick: function () { requireUser(function () { openActionDialog(a.id); }); } }, 'Upraviť akciu'));
-    if (safeUrl(a.photo_url)) left.append(h('button', { class: 'btn btn-sm', type: 'button', onclick: function () { requireUser(function () { openPhotoDialog(a.id); }); } }, 'Zmeniť fotku'));
-    else left.append(h('button', { class: 'btn btn-sm btn-primary', type: 'button', onclick: function () { requireUser(function () { openPhotoDialog(a.id); }); } }, 'Doplniť fotku'));
+    left.append(h('button', {
+      class: 'btn btn-sm' + (s.photos.length ? '' : ' btn-primary'), type: 'button',
+      onclick: function () { requireUser(function () { openPhotoDialog(a.id); }); }
+    }, s.photos.length ? 'Pridať fotky' : 'Doplniť fotky'));
     actions.append(left);
     if (isAdmin()) {
       actions.append(h('button', {
@@ -898,14 +980,13 @@
       }, 'Zmazať akciu'));
     }
 
-    var photoBy = safeUrl(a.photo_url) && a.photo_by ? ' · fotka: ' + a.photo_by : '';
     m.body.replaceChildren();
     append(m.body, [
-      h('div', { class: 'detail-photo' }, thumb(a, '')),
+      h('div', { class: 'detail-photo' }, thumb(s, '', function (i) { openViewer(a.id, i); })),
       h('div', { class: 'detail-head' },
         h('div', {},
           h('div', { class: 'detail-date' }, a.date_label),
-          h('div', { class: 'detail-sub' }, 'Pridal(a): ' + (a.added_by || '—') + photoBy + ' · ' + plVotes(s.count))),
+          h('div', { class: 'detail-sub' }, 'Pridal(a): ' + (a.added_by || '—') + (s.photos.length ? ' · ' + plPhotos(s.photos.length) : '') + ' · ' + plVotes(s.count))),
         scoreBadge(s.avg, 'lg')),
       a.description ? h('p', { class: 'detail-desc' }, a.description) : h('button', {
         type: 'button', class: 'people-empty', onclick: function () { requireUser(function () { openActionDialog(a.id); }); }
@@ -913,7 +994,8 @@
       voteWidget(s),
       h('h4', { class: 'sub-h' }, 'Kto tam bol'),
       peopleRow(s, true),
-      s.guests.length ? h('div', { class: 'guests' }, s.guests.map(function (g) { return h('span', { class: 'guest' }, g); })) : null,      h('h4', { class: 'sub-h' }, 'Kto ako hodnotil · ' + s.count + '/' + NAMES.length),
+      s.guests.length ? h('div', { class: 'guests' }, s.guests.map(function (g) { return h('span', { class: 'guest' }, g); })) : null,
+      h('h4', { class: 'sub-h' }, 'Kto ako hodnotil · ' + s.count + '/' + NAMES.length),
       voters,
       actions]);
   }
@@ -936,7 +1018,7 @@
     clearTimeout(retry);
     refreshing = withTimeout(api.load(), 12000)
       .then(function (d) { state.actions = d.actions || []; state.votes = d.votes || []; state.error = null; offline = false;
-        state.attendees = d.attendees || []; state.profiles = {};
+        state.attendees = d.attendees || []; state.photos = d.photos || []; state.profiles = {};
         (d.profiles || []).forEach(function (p) { state.profiles[p.name] = p.avatar_url; });
       })
       .catch(function (e) {
