@@ -560,7 +560,7 @@
 
   function openNamePicker(after) {
     openModal('Kto si?', function (body, m) {
-      body.append(h('p', { class: 'muted-p' }, 'Bidacs Movement Crew – vyber svoje meno. Bez mena môžeš len pozerať.'));
+      body.append(h('p', { class: 'muted-p' }, 'Bidacs Movement – vyber svoje meno. Bez mena môžeš len pozerať.'));
       body.append(h('div', { class: 'names' }, NAMES.map(function (n) {
         return h('button', {
           type: 'button', class: 'name-btn' + (n === state.user ? ' active' : ''),
@@ -820,9 +820,36 @@
   }
 
   // ---------------------------------------------------------------------------
+  // Easter egg – občas dole vyskočí mini oznam (hneď sa ukáže s ?egg v adrese)
+  // ---------------------------------------------------------------------------
+  function showEgg() {
+    if (document.querySelector('.egg')) return;
+    var egg = h('button', { class: 'egg', type: 'button', 'aria-label': 'Bidacs Documentary Coming 2027. Zavrieť oznam', onclick: hide },
+      h('span', { class: 'egg-rec', 'aria-hidden': 'true' }),
+      h('span', { class: 'egg-title' }, 'Bidacs Documentary'),
+      h('span', { class: 'egg-sub' }, 'Coming 2027'));
+    function hide() {
+      egg.classList.add('out');
+      setTimeout(function () { egg.remove(); }, 350);
+    }
+    document.body.append(egg);
+    setTimeout(hide, 7000);
+  }
+  function scheduleEgg(minSec, maxSec) {
+    setTimeout(function () {
+      // neruší pri otvorenom okne, rozpísanom hlase ani na skrytej karte
+      if (document.hidden || document.querySelector('.overlay') || state.pending) { scheduleEgg(20, 40); return; }
+      showEgg();
+      scheduleEgg(180, 420);
+    }, (minSec + Math.random() * (maxSec - minSec)) * 1000);
+  }
+
+  // ---------------------------------------------------------------------------
   // Štart
   // ---------------------------------------------------------------------------
   function init() {
+    if (/[?&]egg\b/.test(location.search)) showEgg();
+    scheduleEgg(25, 70);
     document.getElementById('user-chip').addEventListener('click', function () { openNamePicker(); });
     document.getElementById('add-btn').addEventListener('click', openAddDialog);
     document.querySelectorAll('.tab').forEach(function (t) {
