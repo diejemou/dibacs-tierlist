@@ -13,6 +13,7 @@
   var COOLDOWN_MS = 2 * 60 * 60 * 1000;
   var COOLDOWN_MSG = 'Minúta na opravu už prešla. Hlas zmeníš až 2 hodiny po hlasovaní.';
   var LS_USER = 'dibacs-user';
+  var LS_KEY = 'dibacs-key';   // odtlačok hesla; dáta vydá databáza len s ním
   var CFG = window.APP_CONFIG || {};
   var MEDALS = ['#f5c542', '#c7ced8', '#cd7f32'];
   var TIERS = [
@@ -25,6 +26,8 @@
 
   function UserError(msg) { this.message = msg; this.name = 'UserError'; }
   UserError.prototype = Object.create(Error.prototype);
+  function LockedError() { this.message = 'locked'; this.name = 'LockedError'; }
+  LockedError.prototype = Object.create(Error.prototype);
 
   // ---------------------------------------------------------------------------
   // Stav
@@ -47,6 +50,8 @@
     detailModal: null
   };
   var api = null;
+  var siteKey = null;
+  try { siteKey = localStorage.getItem(LS_KEY); } catch (e) { /* ignore */ }
   var stats = new Map();
 
   function loadUser() {
@@ -236,19 +241,27 @@
   function supabaseBackend() {
     if (!window.supabase || !window.supabase.createClient) throw new UserError('Nepodarilo sa načítať knižnicu Supabase. Obnov stránku.');
     var sb = window.supabase.createClient(CFG.SUPABASE_URL, CFG.SUPABASE_ANON_KEY, {
-      auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false }
+      auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
+      global: { fetch: function (url, opts) {
+        opts = Object.assign({}, opts);
+        opts.headers = new Headers(opts.headers || {});
+        if (siteKey) opts.headers.set('x-site-key', siteKey);
+        return fetch(url, opts);
+      } }
     });
     var bucket = CFG.BUCKET || 'photos';
     function chk(r) { if (r.error) throw r.error; return r.data; }
     return {
+      check: function () { return sb.rpc('site_ok').then(chk); },
       load: function () {
         return Promise.all([
           sb.from('actions').select('id,title,date_label,description,guests,photo_url,photo_by,added_by,created_at').order('created_at', { ascending: false }),
           sb.from('votes').select('action_id,voter,score,created_at,updated_at'),
           sb.from('profiles').select('name,avatar_url'),
           sb.from('attendees').select('action_id,person'),
-          sb.from('photos').select('id,action_id,url,thumb_url,added_by').order('created_at').order('pos')
-        ]).then(function (r) { return { actions: chk(r[0]), votes: chk(r[1]), profiles: chk(r[2]), attendees: chk(r[3]), photos: chk(r[4]) }; });
+          sb.from('photos').select('id,action_id,url,thumb_url,added_by').order('created_at').order('pos'),
+          sb.rpc('site_ok')
+        ]).then(function (r) { if (chk(r[5]) !== true) throw new LockedError(); return { actions: chk(r[0]), votes: chk(r[1]), profiles: chk(r[2]), attendees: chk(r[3]), photos: chk(r[4]) }; });
       },
       setAvatar: function (name, url) { return sb.from('profiles').upsert({ name: name, avatar_url: url }, { onConflict: 'name' }).then(chk); },
       setAttendees: function (id, add, remove) {
@@ -285,11 +298,7 @@
         setInterval(function () { if (!document.hidden) fn(); }, 30000); // poistka, keby realtime vypadol
         try {
           sb.channel('dibacs-live')
-            .on('postgres_changes', { event: '*', schema: 'public', table: 'actions' }, fn)
-            .on('postgres_changes', { event: '*', schema: 'public', table: 'votes' }, fn)
-            .on('postgres_changes', { event: '*', schema: 'public', table: 'profiles' }, fn)
-            .on('postgres_changes', { event: '*', schema: 'public', table: 'attendees' }, fn)
-            .on('postgres_changes', { event: '*', schema: 'public', table: 'photos' }, fn)
+            .on('broadcast', { event: 'changed' }, fn) // iba signál bez dát, dáta si stránka načíta s heslom
             .subscribe(function (status) { if (status === 'SUBSCRIBED') fn(); }); // aj po obnovení spojenia dotiahni, čo medzitým ušlo
         } catch (e) { console.error(e); }
       }
@@ -1051,6 +1060,7 @@
         (d.profiles || []).forEach(function (p) { state.profiles[p.name] = p.avatar_url; });
       })
       .catch(function (e) {
+        if (e instanceof LockedError) { relock(); return; }
         console.error(e);
         if (!state.actions.length) state.error = 'Nepodarilo sa načítať dáta. Skontroluj pripojenie, skúšam to znova…';
         else if (!offline) toast('Spojenie vypadlo, skúšam znova…', 'error');
@@ -1107,12 +1117,49 @@
   }
 
   // ---------------------------------------------------------------------------
-  // Štart  // ---------------------------------------------------------------------------
+  // Heslo na celú stránku. Stráži ho databáza, toto je len vstupná obrazovka.
+  // ---------------------------------------------------------------------------
+  function makeKey(password) {
+    // medzery a veľké písmená neriešime, mobil rád začne veľkým
+    var data = new TextEncoder().encode('dibacs:' + password.trim().toLowerCase());
+    return crypto.subtle.digest('SHA-256', data).then(function (buf) {
+      return Array.from(new Uint8Array(buf)).map(function (b) { return ('0' + b.toString(16)).slice(-2); }).join('');
+    });
+  }
+  function relock() { // uložené heslo už neplatí
+    try { localStorage.removeItem(LS_KEY); } catch (e) { /* ignore */ }
+    location.reload();
+  }
+  function showGate() {
+    document.documentElement.classList.add('locked');
+    var form = document.getElementById('gate-form'), input = document.getElementById('gate-pass');
+    var err = document.getElementById('gate-error'), btn = document.getElementById('gate-btn');
+    form.addEventListener('submit', function (e) {
+      e.preventDefault();
+      if (btn.disabled) return;
+      err.textContent = '';
+      if (!input.value.trim()) { input.focus(); return; }
+      btn.disabled = true; btn.textContent = 'Overujem…';
+      withTimeout(makeKey(input.value).then(function (k) { siteKey = k; return api.check(); }), 15000)
+        .then(function (ok) {
+          if (ok !== true) throw new UserError('Nesprávne heslo.');
+          try { localStorage.setItem(LS_KEY, siteKey); } catch (e) { /* ignore */ }
+          input.value = '';
+          document.documentElement.classList.remove('locked');
+          start();
+        })
+        .catch(function (ex) { siteKey = null; err.textContent = errMsg(ex); input.select(); })
+        .then(function () { btn.disabled = false; btn.textContent = 'Vstúpiť'; });
+    });
+    input.focus();
+  }
+
+  // ---------------------------------------------------------------------------
+  // Štart
+  // ---------------------------------------------------------------------------
   function init() {
     applyTheme(isLight());
     document.getElementById('theme-btn').addEventListener('click', toggleTheme);
-    if (/[?&]egg\b/.test(location.search)) showEgg();
-    scheduleEgg(25, 70);
     document.getElementById('user-chip').addEventListener('click', function () { if (state.user) openProfile(); else openNamePicker(); });
     document.getElementById('add-btn').addEventListener('click', function () { openActionDialog(); });
     document.querySelectorAll('.tab').forEach(function (t) {
@@ -1126,9 +1173,16 @@
     try {
       api = supabaseBackend();
     } catch (e) {
-      state.loading = false; state.error = errMsg(e); render(); return;
+      state.loading = false; state.error = errMsg(e); render(); document.documentElement.classList.remove('locked'); return;
     }
+    if (siteKey) start(); else showGate();
+  }
 
+  // spustí sa až so správnym heslom
+  function start() {
+    document.title = 'Top Tier List – Dibacs 2027';
+    if (/[?&]egg\b/.test(location.search)) showEgg();
+    scheduleEgg(25, 70);
     render();
     refresh();
     api.subscribe(debounce(refresh, 250));

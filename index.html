@@ -5,16 +5,28 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#0d0e11">
 <script>try{if(localStorage.getItem('dibacs-theme')==='light')document.documentElement.setAttribute('data-theme','light')}catch(e){}</script>
-<title>Top Tier List – Dibacs 2027</title>
+<script>try{if(!localStorage.getItem('dibacs-key'))document.documentElement.classList.add('locked')}catch(e){document.documentElement.classList.add('locked')}</script>
+<meta name="robots" content="noindex, nofollow">
+<title>Top Tier List</title>
 <link rel="icon" href="favicon-32.png" type="image/png" sizes="32x32">
 <link rel="icon" href="favicon-64.png" type="image/png" sizes="64x64">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="styles.css?v=12">
+<link rel="stylesheet" href="styles.css?v=13">
 </head>
 <body>
+<div id="gate" class="gate">
+  <form id="gate-form" class="gate-box" autocomplete="on">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4.5" y="10.5" width="15" height="10" rx="2.5"/><path d="M8 10.5V7.5a4 4 0 0 1 8 0v3"/></svg>
+    <h1>Súkromná stránka</h1>
+    <label for="gate-pass">Heslo</label>
+    <input id="gate-pass" class="input" type="password" autocomplete="current-password" autocapitalize="none" spellcheck="false" maxlength="100">
+    <div id="gate-error" class="form-error" role="alert"></div>
+    <button id="gate-btn" class="btn btn-primary" type="submit">Vstúpiť</button>
+  </form>
+</div>
 <header class="topbar">
   <div class="wrap">
     <div class="brand">
@@ -79,6 +91,6 @@
 
 <script src="config.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.119.2/dist/umd/supabase.min.js"></script>
-<script src="app.js?v=12"></script>
+<script src="app.js?v=13"></script>
 </body>
 </html>

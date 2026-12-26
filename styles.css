@@ -579,3 +579,17 @@ textarea.input { height: auto; min-height: 84px; padding: 10px 12px; line-height
 }
 .toast.error { border-color: rgba(255, 90, 92, .65); color: var(--toast-error); }
 .foot { color: var(--fainter); font-size: 12.5px; text-align: center; padding: 20px 16px 44px; letter-spacing: .04em; }
+
+/* ---------- Heslo ---------- */
+.gate { display: none; }
+.locked .gate { display: grid; place-items: center; min-height: 100vh; min-height: 100dvh; padding: 20px; }
+.locked .topbar, .locked main, .locked .foot { display: none; }
+.gate-box {
+  width: 100%; max-width: 340px; padding: 26px 22px 22px; display: flex; flex-direction: column; gap: 10px;
+  background: var(--surface); border: 1px solid var(--border); border-radius: 18px;
+}
+.gate-box svg { width: 34px; height: 34px; color: var(--accent-text); align-self: center; }
+.gate-box h1 { margin: 0 0 8px; font-size: 20px; font-weight: 800; text-align: center; }
+.gate-box label { font-size: 13px; font-weight: 650; color: var(--muted); }
+.gate-box .input { width: 100%; font-size: 16px; }
+.gate-box .btn { width: 100%; justify-content: center; margin-top: 4px; }
